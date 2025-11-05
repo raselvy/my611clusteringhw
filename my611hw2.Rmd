@@ -8,8 +8,6 @@ output: html_document
 ```{r setup, include=FALSE}
 knitr::opts_chunk$set(echo = TRUE)
 library(tidyverse)
-setwd("C:/Users/rache/Desktop/my611homework")
-df<-read.csv("nuforc_sightings.csv")
 ```
 
 ## Task 1 Results
@@ -275,5 +273,6 @@ plot_3d_shells <- function(data, n_shells) {
 
 # Call once to visualize shells before clustering
 plot_3d_shells(data, n_shells)
+
 
 ```
