@@ -1,0 +1,279 @@
+---
+title: "my611hw2"
+author: "Rachel Selvaraj"
+date: "2025-11-05"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+library(tidyverse)
+setwd("C:/Users/rache/Desktop/my611homework")
+df<-read.csv("nuforc_sightings.csv")
+```
+
+## Task 1 Results
+
+When clusters are well separated, the Gap statistic consistently identifies the correct number of clusters across all dimensions. However, when they are not well separated, the clusters become increasingly overlapped, and the estimated number of clusters drops below the truth.
+
+Across 3, 5, and 6 dimensions, I found that at side_length 2, the gap statistic method consistently begins to reduce
+its estimate of the number of clusters. For 2 dimensions, this occurs at side_length 1, and for 4 dimensions, this occurs at side_length 3. 
+
+## Task 2 Results
+
+As the maximum radius decreases, the shells become increasingly close to one another. Once the radius falls below a critical threshold, the estimated number of clusters drops below the true value. This failure point occurs because points on adjacent shells begin to fall within the similarity threshold, resulting in edges between shells in the adjacency graph.
+
+The performance of spectral clustering depends critically on the neighborhood radius used to form the adjacency graph. If a smaller threshold like 0.8 was used, then its less likely that points from different shells connect. This keeps the similarity graph sparser and delays inter-shell merging. Therefore, spectral clustering would tolerate smaller max_radius values before failing, meaning the failure point shifts to a lower radius. On the contrary, if a larger one like 1.2 was used, then it increases connectivity between nearby shells, making it easier for points on adjacent shells to fall within each other's neighborhood. This creates cross-shell links earlier and causes the algorithm to merge clusters prematurely. Thus, spectral clustering would fail at a larger max_radius, where shells are still relatively separated in Euclidean space but become connected in the graph.
+
+```{r}
+# Required packages -------------------------------------------------------
+required_pkgs <- c("cluster", "ggplot2", "plotly", "dplyr", "tidyr", "magrittr", "scales")
+new_pkgs <- required_pkgs[!(required_pkgs %in% installed.packages()[,"Package"])]
+if(length(new_pkgs)) install.packages(new_pkgs)
+library(cluster)   # clusGap, maxSE
+library(ggplot2)
+library(plotly)    # interactive 3D scatter for Task 2
+library(dplyr)
+library(tidyr)
+library(magrittr)
+library(scales)
+
+set.seed(2025)
+
+# ---------------------------
+# Task 1: Hypercube clusters
+# ---------------------------
+
+# generate_hypercube_clusters:
+# n: number of dimensions and also number of clusters (centers are unit vectors * side_length)
+# k: points per cluster
+# side_length: L
+# noise_sd: gaussian noise around centers
+generate_hypercube_clusters <- function(n, k, side_length, noise_sd = 1.0) {
+  # cluster centers: positive corners e_i * side_length
+  centers <- diag(side_length, nrow = n, ncol = n) # n x n: each row is a center
+  pts_list <- vector("list", length = n)
+  for(i in seq_len(n)) {
+    # sample k points around center i in n-dim
+    pts <- matrix(rnorm(k * n, mean = 0, sd = noise_sd), nrow = k, ncol = n)
+    pts <- sweep(pts, 2, centers[i, ], "+")  # add center
+    pts_list[[i]] <- pts
+  }
+  all_pts <- do.call(rbind, pts_list)
+  rownames(all_pts) <- NULL
+  return(all_pts) # matrix, (n*k) x n
+}
+
+# helper to run clusGap using kmeans with stable settings
+run_gap_kmeans <- function(data, K.max, B = 50, nstart = 20, iter.max = 50) {
+  # FUNcluster signature: function(x, k, ...) and returns a list containing component 'cluster'
+  kmeans_wrapper <- function(x, k, nstart = 20, iter.max = 50) {
+    km <- kmeans(x, centers = k, nstart = nstart, iter.max = iter.max)
+    return(list(cluster = km$cluster))
+  }
+  gap <- clusGap(data, FUN = kmeans_wrapper, K.max = K.max, B = B,
+                 nstart = nstart, iter.max = iter.max)
+  # estimate using maxSE (firstSEmax is default), returns integer estimate
+  est_k <- maxSE(gap$Tab[, "gap"], gap$Tab[, "SE.sim"], method = "firstSEmax")
+  return(list(gap = gap, est_k = est_k))
+}
+
+# run simulation grid for Task 1:
+dims <- c(6,5,4,3,2)
+side_lengths <- 10:1   # 10 down to 1
+k_points <- 100
+noise_sd <- 1.0
+B <- 50  # bootstrap replicates for clusGap (reduce if you want faster runs)
+
+results_task1 <- expand.grid(n = dims, side_length = side_lengths) %>%
+  arrange(n, desc(side_length)) %>%
+  mutate(est_k = NA_integer_)
+
+for(i in seq_len(nrow(results_task1))) {
+  row <- results_task1[i, ]
+  n <- row$n
+  L <- row$side_length
+  cat(sprintf("Task1: generating n=%d, L=%d (%d/%d)\n", n, L, i, nrow(results_task1)))
+  dat <- generate_hypercube_clusters(n = n, k = k_points, side_length = L, noise_sd = noise_sd)
+  # use K.max a bit above the true number
+  K.max <- n + 3
+  out <- run_gap_kmeans(dat, K.max = K.max, B = B, nstart = 20, iter.max = 50)
+  results_task1$est_k[i] <- out$est_k
+  # store gap object optionally (commented to avoid large object) 
+  # results_task1$gap_obj[[i]] <- out$gap
+}
+
+# Summarize / find threshold where est < true n
+summary_task1 <- results_task1 %>%
+  group_by(n) %>%
+  arrange(desc(side_length)) %>%
+  mutate(true_n = n,
+         correct = (est_k == true_n)) %>%
+  ungroup()
+
+# Determine, for each n, the largest side_length where est_k < true_n (i.e., method starts failing at or below)
+failure_summary <- summary_task1 %>%
+  group_by(n) %>%
+  summarize(
+    first_L_where_est_less = if(any(est_k < true_n)) min(side_length[est_k < true_n]) else NA_integer_,
+    proportion_correct_by_L = list(tibble(side_length = side_length, est_k = est_k, correct = correct))
+  )
+
+print("Failure summary (Task 1):")
+print(failure_summary %>% select(n, first_L_where_est_less))
+
+# Plot results: estimated number of clusters vs side_length for each dimension
+p1 <- ggplot(summary_task1, aes(x = side_length, y = est_k, group = factor(n))) +
+  geom_line(aes(color = factor(n))) +
+  geom_point(aes(color = factor(n))) +
+  facet_wrap(~ n, scales = "free_x") +
+  geom_hline(aes(yintercept = true_n), linetype = "dashed", color = "black") +
+  scale_x_continuous(breaks = side_lengths) +
+  labs(title = "Task 1: Estimated number of clusters (Gap statistic) vs side_length",
+       x = "side_length (L)", y = "Estimated # clusters (gap -> maxSE)",
+       color = "Dimension n (true # clusters)") +
+  theme_minimal()
+print(p1)
+
+# Print a compact table of results
+res_wide <- summary_task1 %>%
+  select(n, side_length, est_k, correct) %>%
+  arrange(n, desc(side_length))
+print(head(res_wide, 20))
+
+# Provide a brief textual interpretation (automated heuristic)
+cat("\nInterpretation heuristic (Task 1):\n")
+for(nval in dims) {
+  sub <- summary_task1 %>% filter(n == nval)
+  fail_L <- min(sub$side_length[sub$est_k < nval], na.rm = TRUE)
+  if(is.finite(fail_L)) {
+    cat(sprintf(" - For n=%d (true clusters=%d): gap-statistic begins to drop at side_length <= %d (first detected L = %d)\n",
+                nval, nval, fail_L, fail_L))
+  } else {
+    cat(sprintf(" - For n=%d: gap-statistic correctly finds %d clusters for all tested L in 10:1.\n", nval, nval))
+  }
+}
+
+# ---------------------------
+# Task 2: Spectral clustering on concentric shells
+# ---------------------------
+
+# Shell generator: 3D shells centered at origin, radii evenly spaced to max_radius
+generate_shell_clusters <- function(n_shells, k_per_shell, max_radius, noise_sd = 0.1) {
+  radii <- seq(1, max_radius, length.out = n_shells)
+  data <- do.call(rbind, lapply(radii, function(r) {
+    theta <- runif(k_per_shell, 0, 2*pi)
+    phi <- acos(runif(k_per_shell, -1, 1))
+    rr <- r + rnorm(k_per_shell, sd = noise_sd)
+    x <- rr * sin(phi) * cos(theta)
+    y <- rr * sin(phi) * sin(theta)
+    z <- rr * cos(phi)
+    cbind(x, y, z)
+  }))
+  as.data.frame(data)
+}
+
+# Spectral clustering wrapper for clusGap
+# Arguments: x (data matrix / data.frame), k (number of clusters),
+#           d_threshold (distance threshold used for adjacency).
+spectral_clust_wrapper <- function(x, k, d_threshold = 1) {
+  n <- nrow(x)
+
+  # Euclidean distance matrix
+  Dmat <- as.matrix(dist(x))
+  
+  # Adjacency matrix (binary)
+  A <- (Dmat < d_threshold) * 1
+  diag(A) <- 0
+  
+  # Degree matrix
+  deg <- rowSums(A)
+  D <- diag(deg)
+  
+  # Laplacian
+  L <- D - A
+  
+  # Normalized Laplacian
+  D_inv_sqrt <- diag(1 / sqrt(deg + 1e-8))   # stabilize zero-degrees
+  L_sym <- D_inv_sqrt %*% L %*% D_inv_sqrt
+  
+  # Eigenvectors
+  eig <- eigen(L_sym, symmetric = TRUE)
+  V <- eig$vectors[, order(eig$values)[1:k]]
+  
+  # K-MEANS with safe fallback
+  km <- try(kmeans(V, centers = k, nstart = 50, iter.max = 100), silent = TRUE)
+  
+  if (inherits(km, "try-error") || length(unique(km$cluster)) < k) {
+    message("⚠️ kmeans failed → random fallback")
+    # random fallback if kmeans collapses clusters
+    cl <- sample(1:k, n, replace = TRUE)
+  } else {
+    cl <- km$cluster
+  }
+  
+  list(cluster = cl)
+}
+
+library(cluster)
+set.seed(1)
+
+n_shells <- 4
+k_per_shell <- 100
+noise_sd <- 0.1
+d_threshold <- 1
+
+radius_vals <- seq(10, 0.2, length.out = 10)
+results <- numeric(length(radius_vals))
+
+for (i in seq_along(radius_vals)) {
+  cat("Radius:", radius_vals[i], "\n")
+  data <- generate_shell_clusters(n_shells, k_per_shell, radius_vals[i], noise_sd)
+  
+  gap <- clusGap(
+    data,
+    FUN = function(x, k) spectral_clust_wrapper(x, k, d_threshold),
+    K.max = 6,
+    B = 50
+  )
+  
+  results[i] <- which.max(gap$Tab[, "gap"])
+}
+
+plot(radius_vals, results, type = "b", pch = 19,
+     xlab = "Max Radius", ylab = "Estimated # Clusters",
+     main = "Spectral Clustering Gap Statistic vs Shell Radius")
+abline(h = 4, col = "red", lwd = 2, lty = 2)
+
+
+# Find failure point (first radius where est_k < true n_shells)
+failure_task2 <- min(results_task2$max_radius[results_task2$est_k < n_shells], na.rm = TRUE)
+if(is.finite(failure_task2)) {
+  cat(sprintf("\nTask 2: spectral clustering/GAP starts failing when max_radius <= %d (first detected failure at max_radius = %d)\n",
+              failure_task2, failure_task2))
+} else {
+  cat("\nTask 2: spectral clustering/GAP correctly finds 4 clusters for all tested max_radius 10:0.\n")
+}
+
+
+plot_3d_shells <- function(data, n_shells) {
+  data %>%
+    mutate(shell = rep(1:n_shells, each = nrow(data) / n_shells)) %>%
+    plot_ly(
+      x = ~x, y = ~y, z = ~z,
+      color = ~factor(shell),
+      colors = RColorBrewer::brewer.pal(n_shells,"Set1"),
+      type = "scatter3d",
+      mode = "markers",
+      marker = list(size = 3)
+    ) %>%
+    layout(
+      title = "True Concentric Spherical Shells",
+      legend = list(title=list(text="Shell"))
+    )
+}
+
+# Call once to visualize shells before clustering
+plot_3d_shells(data, n_shells)
+
+```
